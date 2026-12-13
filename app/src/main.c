@@ -70,7 +70,7 @@ enum PMCheckResult app_enter_dlps_check(void) {
         last_rgb = rgb_is_allow_sleep();
     }
 
-    return (is_app_enabled_dlps && rgb_is_allow_sleep() && !my_scdfu_is_active() &&
+    return (is_app_enabled_dlps && rgb_is_allow_sleep() && 1 &&
             bat_enable_dlps && settings_enabled_dlps && macro_enabled_dlps && kscan_enabled_dlps
 #ifdef CONFIG_ZMK_SSD1306
             && i2c_is_allow_dlps()
