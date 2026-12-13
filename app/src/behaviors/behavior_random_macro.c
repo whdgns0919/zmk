@@ -157,6 +157,9 @@ static const struct behavior_driver_api behavior_random_macro_driver_api = {
     .binding_released = on_keymap_binding_released,
 };
 
-DEVICE_DT_DEFINE(DT_DRV_COMPAT, behavior_random_macro_init, NULL, NULL, NULL,
-                 POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,
-                 &behavior_random_macro_driver_api);
+#define RANDOM_MACRO_INST(n)                                                                       \
+    BEHAVIOR_DT_INST_DEFINE(n, behavior_random_macro_init, NULL, NULL, NULL, POST_KERNEL,          \
+                            CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,                                   \
+                            &behavior_random_macro_driver_api);
+
+DT_INST_FOREACH_STATUS_OKAY(RANDOM_MACRO_INST)
