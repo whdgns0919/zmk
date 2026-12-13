@@ -60,8 +60,10 @@ jobs:
       - name: do build
         shell: bash
         run: |
-          cd zmk/app
-          west build -p -b rtl8762gn_evb -- -DSHIELD=keychron_v1_ultra_ansi -DCMAKE_C_FLAGS="-I$(pwd)/src/dfu"
+          cd zmk
+          TDFU_DIR=$(dirname $(find . -name "tdfu_prv.h" | head -n 1))
+          cd app
+          west build -p -b rtl8762gn_evb -- -DSHIELD=keychron_v1_ultra_ansi -DCMAKE_C_FLAGS="-I$(realpath ../$TDFU_DIR)"
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
