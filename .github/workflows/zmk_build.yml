@@ -62,4 +62,12 @@ jobs:
         run: |
           cd zmk
           cd app
-          west build -p -b rtl8762gn_evb -- -DSHIELD=rtk_keyboard
+          west build -p -b rtl8762gn_evb -- -DSHIELD=keychron_v1_ultra_ansi
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: keychron-v1-ultra-8k-firmware
+          path: |
+            zmk/app/build/zephyr/*.bin
+            zmk/app/build/zephyr/*.uf2

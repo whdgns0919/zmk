@@ -1,0 +1,5 @@
+description: Random delay toggle macro behavior
+
+compatible: "zmk,behavior-random-macro"
+
+include: zero_param.yaml

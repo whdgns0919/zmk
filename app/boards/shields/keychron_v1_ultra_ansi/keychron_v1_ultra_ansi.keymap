@@ -21,6 +21,10 @@
             bindings = <&rgb_ug RGB_BRI>, <&rgb_ug RGB_BRD>;
             tap-ms =<20>;
         };
+        rand_macro: rand_macro {
+            compatible = "zmk,behavior-random-macro";
+            #binding-cells = <0>;
+        };
         mouse_encoder: mouse_encoder {
             compatible = "zmk,behavior-sensor-rotate-var";
             #sensor-binding-cells = <2>;
@@ -248,7 +252,7 @@
         &trans                          &kp C_BRIGHTNESS_DEC        &kp C_BRIGHTNESS_INC        &uc LG(TAB)                         &uc LG(E)               &rgb_ug RGB_BRD     &rgb_ug RGB_BRI     &kp C_PREVIOUS  &kp C_PLAY_PAUSE    &kp C_NEXT  &kp C_MUTE  &kp C_VOLUME_DOWN           &kp C_VOLUME_UP      &trans                          &rgb_ug RGB_TOG
         &trans                          &bt_pair_0 0 0              &bt_pair_1 0 0              &bt_pair_2 0 0                      &ppt_pair_0 0 0         &trans              &trans              &trans          &trans              &trans      &trans      &trans                      &trans               &trans                          &trans
         &rgb_ug RGB_TOG                 &rgb_ug RGB_EFF             &rgb_ug RGB_BRI             &rgb_ug RGB_HUI                     &rgb_ug RGB_SAI         &rgb_ug RGB_SPI     &trans              &trans          &trans              &trans      &trans      &trans                      &trans               &trans                          &trans
-        &trans                          &rgb_ug RGB_EFR             &rgb_ug RGB_BRD             &rgb_ug RGB_HUD                     &rgb_ug RGB_SAD         &rgb_ug RGB_SPD     &trans              &trans          &trans              &trans      &trans      &trans                                           &trans                          &kp END
+        &trans                          &rgb_ug RGB_EFR             &rgb_ug RGB_BRD             &rgb_ug RGB_HUD                     &rgb_ug RGB_SAD         &rand_macro         &trans              &trans          &trans              &trans      &trans      &trans                                           &trans                          &kp END
         &trans                                                      &trans                      &trans                              &trans                  &trans              &kc BATINFO         &trans          &trans              &trans      &trans      &trans                      &trans                                  &trans
         &trans                          &trans                      &trans                                                                                  &trans                                                                                  &trans      &trans                      &trans               &trans             &trans       &trans
         //
