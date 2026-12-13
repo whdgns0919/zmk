@@ -10,6 +10,8 @@
 #include <zmk/endpoints.h>
 #include <dt-bindings/zmk/keys.h>
 
+#define KEYBOARD_USAGE_PAGE 0x07
+
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 struct macro_preset {
@@ -69,12 +71,12 @@ static void d_work_handler(struct k_work *work) {
 
     if (!d_pressed) {
         zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_D);
-        zmk_endpoints_send_report(HID_USAGE_PAGE_KEYBOARD);
+        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
         d_pressed = true;
         k_work_schedule(&d_work, K_MSEC(rand_range(p->d_press_min, p->d_press_max)));
     } else {
         zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_D);
-        zmk_endpoints_send_report(HID_USAGE_PAGE_KEYBOARD);
+        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
         d_pressed = false;
         k_work_schedule(&d_work, K_MSEC(rand_range(p->d_rel_min, p->d_rel_max)));
     }
@@ -87,12 +89,12 @@ static void right_work_handler(struct k_work *work) {
 
     if (!right_pressed) {
         zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        zmk_endpoints_send_report(HID_USAGE_PAGE_KEYBOARD);
+        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
         right_pressed = true;
         k_work_schedule(&right_work, K_MSEC(rand_range(p->r_press_min, p->r_press_max)));
     } else {
         zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        zmk_endpoints_send_report(HID_USAGE_PAGE_KEYBOARD);
+        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
         right_pressed = false;
         k_work_schedule(&right_work, K_MSEC(rand_range(p->r_rel_min, p->r_rel_max)));
     }
@@ -101,10 +103,7 @@ static void right_work_handler(struct k_work *work) {
 static void switch_work_handler(struct k_work *work) {
     if (!is_running) return;
 
-    // 300~600초 경과 시 현재 프리셋과 다른 새로운 프리셋으로 전환
     pick_next_preset(false);
-
-    // 다음 프리셋 전환 시간 예약 (300초 ~ 600초 = 300000ms ~ 600000ms)
     k_work_schedule(&switch_work, K_MSEC(rand_range(300000, 600000)));
 }
 
@@ -117,15 +116,11 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
         d_pressed = false;
         right_pressed = false;
 
-        // 5개 프리셋 중 랜덤 1개 선택
         pick_next_preset(true);
         const struct macro_preset *p = &presets[current_preset];
 
-        // D키는 즉시 시작, 오른쪽 방향키는 초기 대기 시간 후 시작
         k_work_schedule(&d_work, K_NO_WAIT);
         k_work_schedule(&right_work, K_MSEC(rand_range(p->r_rel_min, p->r_rel_max)));
-
-        // 300~600초 후 프리셋 전환 예약
         k_work_schedule(&switch_work, K_MSEC(rand_range(300000, 600000)));
     } else {
         k_work_cancel_delayable(&d_work);
@@ -140,7 +135,7 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
             zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
             right_pressed = false;
         }
-        zmk_endpoints_send_report(HID_USAGE_PAGE_KEYBOARD);
+        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
     }
     return ZMK_BEHAVIOR_OPAQUE;
 }
