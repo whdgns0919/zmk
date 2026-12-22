@@ -1,6 +1,7 @@
 name: Build ZMK
 run-name: ${{ github.event_name }} by ${{ github.actor }}
 on:
+  workflow_dispatch:
   push:
   pull_request:
   schedule:
