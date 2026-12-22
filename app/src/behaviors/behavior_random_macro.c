@@ -5,10 +5,9 @@
 #include <zephyr/logging/log.h>
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
-#include <zmk/hid.h>
-#include <zmk/endpoints.h>
-#include <dt-bindings/zmk/hid_usage.h>
-#include <dt-bindings/zmk/hid_usage_pages.h>
+#include <zmk/event_manager.h>
+#include <zmk/events/keycode_state_changed.h>
+#include <dt-bindings/zmk/keys.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -65,7 +64,7 @@ struct behavior_random_macro_data {
     bool up_pressed;
 };
 
-/* 자체 내장 난수 생성기 (별도 CONFIG 없이 동작) */
+/* 자체 내장 난수 생성기 */
 static uint32_t custom_rand32(void) {
     static uint32_t seed = 0;
     if (seed == 0) {
@@ -87,31 +86,28 @@ static uint32_t rand_range(uint32_t min_val, uint32_t max_val) {
     return min_val + (custom_rand32() % (max_val - min_val + 1));
 }
 
-/* HID 키 입력/해제 헬퍼 (Keychron ZMK 표준) */
-static void press_key(uint32_t usage_id) {
-    zmk_hid_keyboard_press(usage_id);
-    zmk_endpoints_send_report(HID_USAGE_KEY);
+/* Keychron ZMK 표준 키 입력/해제 헬퍼 */
+static void press_key(uint32_t keycode) {
+    raise_zmk_keycode_state_changed_from_encoded(keycode, true, k_uptime_get());
 }
 
-static void release_key(uint32_t usage_id) {
-    zmk_hid_keyboard_release(usage_id);
-    zmk_endpoints_send_report(HID_USAGE_KEY);
+static void release_key(uint32_t keycode) {
+    raise_zmk_keycode_state_changed_from_encoded(keycode, false, k_uptime_get());
 }
 
 /* 모든 사용 키 강제 해제 (중지 시 끼임 방지) */
 static void release_all_macro_keys(void) {
-    zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_D);
-    zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_F);
-    zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-    zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_LEFTARROW);
-    zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_UPARROW);
-    zmk_endpoints_send_report(HID_USAGE_KEY);
+    int64_t ts = k_uptime_get();
+    raise_zmk_keycode_state_changed_from_encoded(D, false, ts);
+    raise_zmk_keycode_state_changed_from_encoded(F, false, ts);
+    raise_zmk_keycode_state_changed_from_encoded(RIGHT, false, ts);
+    raise_zmk_keycode_state_changed_from_encoded(LEFT, false, ts);
+    raise_zmk_keycode_state_changed_from_encoded(UP, false, ts);
 }
 
 static void schedule_next_extra(struct behavior_random_macro_data *data) {
     data->next_extra_time_ms = k_uptime_get_32() + rand_range(102500, 107500);
 }
-
 static void macro_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
     struct behavior_random_macro_data *data =
@@ -129,66 +125,66 @@ static void macro_work_handler(struct k_work *work) {
     switch (data->state) {
     /* ================= 기본 루프 ================= */
     case STATE_BASE_D_DOWN:
-        /* 105초 경과 시 0.6~0.9초 무입력 대기 후 추가 패턴 분기 */
         if ((int32_t)(now - data->next_extra_time_ms) >= 0) {
             data->state = STATE_EXTRA_1_RF_DOWN;
             next_delay = rand_range(600, 900);
             break;
         }
-        press_key(HID_USAGE_KEY_KEYBOARD_D);
+        press_key(D);
         data->state = STATE_BASE_D_UP;
         next_delay = rand_range(p->d_press_min, p->d_press_max);
         break;
 
     case STATE_BASE_D_UP:
-        release_key(HID_USAGE_KEY_KEYBOARD_D);
+        release_key(D);
         data->state = STATE_BASE_R_DOWN;
         next_delay = rand_range(p->d_wait_min, p->d_wait_max);
         break;
 
     case STATE_BASE_R_DOWN:
-        press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        press_key(RIGHT);
         data->state = STATE_BASE_R_UP;
         next_delay = rand_range(p->right_press_min, p->right_press_max);
         break;
 
     case STATE_BASE_R_UP:
-        release_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        release_key(RIGHT);
         data->state = STATE_BASE_D_DOWN;
         next_delay = rand_range(p->cycle_wait_min, p->cycle_wait_max);
         break;
+
     /* ================= 추가 패턴 ================= */
     /* 1단계: 오른쪽 화살표 + F 동시 입력 (0.7~1.2초 유지) */
     case STATE_EXTRA_1_RF_DOWN:
-        press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        press_key(HID_USAGE_KEY_KEYBOARD_F);
+        press_key(RIGHT);
+        press_key(F);
         data->state = STATE_EXTRA_1_RF_UP;
         next_delay = rand_range(700, 1200);
         break;
 
     case STATE_EXTRA_1_RF_UP:
-        release_key(HID_USAGE_KEY_KEYBOARD_F);
-        release_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        release_key(F);
+        release_key(RIGHT);
         data->state = STATE_EXTRA_2_LEFT_DOWN;
         next_delay = rand_range(80, 140);
         break;
 
     /* 2단계: 왼쪽 화살표 1.5초 유지 */
     case STATE_EXTRA_2_LEFT_DOWN:
-        press_key(HID_USAGE_KEY_KEYBOARD_LEFTARROW);
+        press_key(LEFT);
         data->state = STATE_EXTRA_2_LEFT_UP;
         next_delay = rand_range(1450, 1550);
         break;
 
     case STATE_EXTRA_2_LEFT_UP:
-        release_key(HID_USAGE_KEY_KEYBOARD_LEFTARROW);
+        release_key(LEFT);
         data->state = STATE_EXTRA_3_R_UP_LOOP_START;
         next_delay = rand_range(80, 140);
         break;
 
-    /* 3단계: 오른쪽 화살표(4초) 유지 중 위쪽 화살표 반복 연타 (0.1~0.2초 누름 / 0.2~0.3초 뗌) */
+    /* 3단계: 오른쪽 화살표(4초) 유지 중 위쪽 화살표 반복 연타 */
     case STATE_EXTRA_3_R_UP_LOOP_START:
-        press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        press_key(RIGHT);
         data->extra_step_end_ms = now + rand_range(3950, 4050);
         data->up_pressed = false;
         data->state = STATE_EXTRA_3_UP_PULSE;
@@ -198,7 +194,7 @@ static void macro_work_handler(struct k_work *work) {
     case STATE_EXTRA_3_UP_PULSE:
         if ((int32_t)(now - data->extra_step_end_ms) >= 0) {
             if (data->up_pressed) {
-                release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+                release_key(UP);
                 data->up_pressed = false;
             }
             data->state = STATE_EXTRA_3_R_END;
@@ -207,19 +203,19 @@ static void macro_work_handler(struct k_work *work) {
         }
 
         if (!data->up_pressed) {
-            press_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+            press_key(UP);
             data->up_pressed = true;
             next_delay = rand_range(100, 200);
         } else {
-            release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+            release_key(UP);
             data->up_pressed = false;
             next_delay = rand_range(200, 300);
         }
         break;
 
     case STATE_EXTRA_3_R_END:
-        release_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        release_key(RIGHT);
+        press_key(RIGHT);
         data->state = STATE_EXTRA_4_R_ONLY_END;
         /* 4단계: 오른쪽 화살표 단독 3초 유지 */
         next_delay = rand_range(2950, 3050);
@@ -227,14 +223,14 @@ static void macro_work_handler(struct k_work *work) {
 
     /* 4단계: 오른쪽 화살표 단독 3초 유지 종료 */
     case STATE_EXTRA_4_R_ONLY_END:
-        release_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        release_key(RIGHT);
         data->state = STATE_EXTRA_5_R_UP_LOOP_START;
         next_delay = rand_range(60, 110);
         break;
 
-    /* 5단계: 오른쪽 화살표(3초) 유지 중 위쪽 화살표 반복 연타 (0.1~0.2초 누름 / 0.2~0.3초 뗌) */
+    /* 5단계: 오른쪽 화살표(3초) 유지 중 위쪽 화살표 반복 연타 */
     case STATE_EXTRA_5_R_UP_LOOP_START:
-        press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        press_key(RIGHT);
         data->extra_step_end_ms = now + rand_range(2950, 3050);
         data->up_pressed = false;
         data->state = STATE_EXTRA_5_UP_PULSE;
@@ -244,7 +240,7 @@ static void macro_work_handler(struct k_work *work) {
     case STATE_EXTRA_5_UP_PULSE:
         if ((int32_t)(now - data->extra_step_end_ms) >= 0) {
             if (data->up_pressed) {
-                release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+                release_key(UP);
                 data->up_pressed = false;
             }
             data->state = STATE_EXTRA_5_R_UP_LOOP_END;
@@ -253,18 +249,18 @@ static void macro_work_handler(struct k_work *work) {
         }
 
         if (!data->up_pressed) {
-            press_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+            press_key(UP);
             data->up_pressed = true;
             next_delay = rand_range(100, 200);
         } else {
-            release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+            release_key(UP);
             data->up_pressed = false;
             next_delay = rand_range(200, 300);
         }
         break;
 
     case STATE_EXTRA_5_R_UP_LOOP_END:
-        release_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
+        release_key(RIGHT);
 
         /* 프리셋 로테이션 (3~5회마다 변경) */
         data->extra_run_count++;
@@ -328,11 +324,11 @@ static const struct behavior_driver_api behavior_random_macro_driver_api = {
     .binding_released = on_keymap_binding_released,
 };
 
-#define RANDOM_MACRO_INST(n)                                                    \
+#define RANDOM_MACRO_INST(n)                                                      \
     static struct behavior_random_macro_data behavior_random_macro_data_##n = {}; \
-    BEHAVIOR_DT_INST_DEFINE(n, behavior_random_macro_init, NULL,                \
-                            &behavior_random_macro_data_##n, NULL, POST_KERNEL, \
-                            CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,                \
+    BEHAVIOR_DT_INST_DEFINE(n, behavior_random_macro_init, NULL,                  \
+                            &behavior_random_macro_data_##n, NULL, POST_KERNEL,   \
+                            CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,                  \
                             &behavior_random_macro_driver_api);
 
 DT_INST_FOREACH_STATUS_OKAY(RANDOM_MACRO_INST)
