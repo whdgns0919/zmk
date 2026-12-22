@@ -1,269 +1,278 @@
 #define DT_DRV_COMPAT zmk_behavior_random_macro
 
 #include <zephyr/device.h>
-#include <drivers/behavior.h>
-#include <zephyr/logging/log.h>
 #include <zephyr/kernel.h>
-#include <stdlib.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/random/random.h>
+#include <drivers/behavior.h>
 #include <zmk/behavior.h>
 #include <zmk/hid.h>
 #include <zmk/endpoints.h>
 #include <dt-bindings/zmk/keys.h>
 
-#define KEYBOARD_USAGE_PAGE 0x07
-
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
+/* 프리셋 구조체 정의 */
 struct macro_preset {
-    uint32_t d_press_min, d_press_max, d_rel_min, d_rel_max;
-    uint32_t r_rel_min, r_rel_max, r_press_min, r_press_max;
+    uint32_t d_press_min;
+    uint32_t d_press_max;
+    uint32_t d_wait_min;
+    uint32_t d_wait_max;
+    uint32_t right_press_min;
+    uint32_t right_press_max;
+    uint32_t cycle_wait_min;
+    uint32_t cycle_wait_max;
 };
 
-static const struct macro_preset presets[5] = {
-    { 1700, 2300, 500, 800, 1700, 2300, 500, 800 },
-    { 1600, 2400, 600, 900, 1600, 2400, 600, 900 },
-    { 1800, 2200, 700, 1000, 1800, 2200, 700, 1000 },
-    { 1900, 2300, 600, 1000, 1900, 2300, 600, 1000 },
-    { 1500, 2500, 500, 1000, 1500, 2500, 500, 1000 }
+/* 프리셋 목록 */
+static const struct macro_preset presets[] = {
+    { 60, 110,  80, 150,  60, 110, 200, 400 },
+    { 70, 130, 100, 180,  70, 130, 250, 450 },
+    { 50,  95,  70, 130,  55, 100, 180, 350 },
 };
 
-static bool is_running = false;
-static bool extra_active = false;
-static int extra_step = 0;
-static uint32_t step_hold_rem_ms = 0;
+#define NUM_PRESETS ARRAY_SIZE(presets)
 
-static bool d_pressed = false;
-static bool right_pressed = false;
-static bool left_pressed = false;
-static bool f_pressed = false;
-static bool up_pressed = false;
+/* 상태 머신 단계 정의 */
+enum macro_state {
+    STATE_IDLE = 0,
+    STATE_BASE_D_DOWN,
+    STATE_BASE_D_UP,
+    STATE_BASE_R_DOWN,
+    STATE_BASE_R_UP,
+    STATE_EXTRA_1_RF_DOWN,
+    STATE_EXTRA_1_RF_UP,
+    STATE_EXTRA_2_LEFT_DOWN,
+    STATE_EXTRA_2_LEFT_UP,
+    STATE_EXTRA_3_R_UP_START,
+    STATE_EXTRA_3_UP_RELEASE,
+    STATE_EXTRA_3_R_END,
+    STATE_EXTRA_4_R_ONLY_END,
+    STATE_EXTRA_5_R_UP_LOOP_START,
+    STATE_EXTRA_5_UP_PULSE,
+    STATE_EXTRA_5_R_UP_LOOP_END,
+};
 
-static int current_preset = 0;
-static int extra_exec_count = 0;
-static int extra_switch_target = 3;
+struct behavior_random_macro_data {
+    bool active;
+    enum macro_state state;
+    struct k_work_delayable work;
+    uint8_t current_preset;
+    uint32_t next_extra_time_ms;
+    uint8_t extra_run_count;
+    uint8_t extra_target_count;
+    uint32_t extra_step_end_ms;
+    bool up_pressed;
+};
 
-static struct k_work_delayable d_work;
-static struct k_work_delayable right_work;
-static struct k_work_delayable extra_work;
-static struct k_work_delayable up_work;
-
-static uint32_t rand_range(uint32_t min_ms, uint32_t max_ms) {
-    if (max_ms <= min_ms) return min_ms;
-    return min_ms + ((uint32_t)rand() % (max_ms - min_ms + 1));
+static uint32_t rand_range(uint32_t min_val, uint32_t max_val) {
+    if (max_val <= min_val) {
+        return min_val;
+    }
+    return min_val + (sys_rand32_get() % (max_val - min_val + 1));
 }
 
-static void pick_next_preset(bool allow_same) {
-    if (allow_same) {
-        current_preset = rand() % 5;
-    } else {
-        int next = rand() % 4;
-        if (next >= current_preset) next += 1;
-        current_preset = next;
-    }
+static void press_key(uint32_t keycode) {
+    zmk_hid_keyboard_press(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(keycode));
+    zmk_endpoints_send_report(ZMK_HID_USAGE_PAGE_KEYBOARD);
+}
+
+static void release_key(uint32_t keycode) {
+    zmk_hid_keyboard_release(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(keycode));
+    zmk_endpoints_send_report(ZMK_HID_USAGE_PAGE_KEYBOARD);
 }
 
 static void release_all_macro_keys(void) {
-    bool changed = false;
-    if (d_pressed) { zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_D); d_pressed = false; changed = true; }
-    if (right_pressed) { zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_RIGHTARROW); right_pressed = false; changed = true; }
-    if (left_pressed) { zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_LEFTARROW); left_pressed = false; changed = true; }
-    if (f_pressed) { zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_F); f_pressed = false; changed = true; }
-    if (up_pressed) { zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_UPARROW); up_pressed = false; changed = true; }
-    if (changed) zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
+    zmk_hid_keyboard_release(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(D));
+    zmk_hid_keyboard_release(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(F));
+    zmk_hid_keyboard_release(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(RIGHT_ARROW));
+    zmk_hid_keyboard_release(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(LEFT_ARROW));
+    zmk_hid_keyboard_release(ZMK_HID_USAGE_PAGE_KEYBOARD, ZMK_HID_USAGE_ID(UP_ARROW));
+    zmk_endpoints_send_report(ZMK_HID_USAGE_PAGE_KEYBOARD);
 }
 
-static void d_work_handler(struct k_work *work) {
-    if (!is_running || extra_active) return;
-    const struct macro_preset *p = &presets[current_preset];
-    if (!d_pressed) {
-        zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_D);
-        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-        d_pressed = true;
-        k_work_schedule(&d_work, K_MSEC(rand_range(p->d_press_min, p->d_press_max)));
-    } else {
-        zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_D);
-        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-        d_pressed = false;
-        k_work_schedule(&d_work, K_MSEC(rand_range(p->d_rel_min, p->d_rel_max)));
-    }
+static void schedule_next_extra(struct behavior_random_macro_data *data) {
+    data->next_extra_time_ms = k_uptime_get_32() + rand_range(102500, 107500);
 }
 
-static void right_work_handler(struct k_work *work) {
-    if (!is_running || extra_active) return;
-    const struct macro_preset *p = &presets[current_preset];
-    if (!right_pressed) {
-        zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-        right_pressed = true;
-        k_work_schedule(&right_work, K_MSEC(rand_range(p->r_press_min, p->r_press_max)));
-    } else {
-        zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-        right_pressed = false;
-        k_work_schedule(&right_work, K_MSEC(rand_range(p->r_rel_min, p->r_rel_max)));
-    }
-}
+static void macro_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct behavior_random_macro_data *data =
+        CONTAINER_OF(dwork, struct behavior_random_macro_data, work);
 
-static void up_work_handler(struct k_work *work) {
-    if (!is_running || !extra_active) return;
-    if (!up_pressed) {
-        zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_UPARROW);
-        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-        up_pressed = true;
-    } else {
-        zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_UPARROW);
-        zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-        up_pressed = false;
+    if (!data->active) {
+        release_all_macro_keys();
+        return;
     }
-    k_work_schedule(&up_work, K_MSEC(rand_range(200, 400)));
-}
-static void extra_work_handler(struct k_work *work) {
-    if (!is_running) return;
-    switch (extra_step) {
-        case 0: {
-            extra_active = true;
-            k_work_cancel_delayable(&d_work);
-            k_work_cancel_delayable(&right_work);
-            release_all_macro_keys();
-            uint32_t total_r = rand_range(600, 800);
-            uint32_t f_dur = rand_range(500, 700);
-            if (f_dur > total_r) f_dur = total_r;
-            step_hold_rem_ms = total_r - f_dur;
-            zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-            right_pressed = true;
-            zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_F);
-            f_pressed = true;
-            zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-            extra_step = 1;
-            k_work_schedule(&extra_work, K_MSEC(f_dur));
+
+    const struct macro_preset *p = &presets[data->current_preset];
+    uint32_t now = k_uptime_get_32();
+    uint32_t next_delay = 50;
+
+    switch (data->state) {
+    /* ================= 기본 루프 ================= */
+    case STATE_BASE_D_DOWN:
+        /* 105초 경과 시 0.6~0.9초 무입력 대기 후 추가 패턴 분기 */
+        if ((int32_t)(now - data->next_extra_time_ms) >= 0) {
+            data->state = STATE_EXTRA_1_RF_DOWN;
+            next_delay = rand_range(600, 900);
             break;
         }
-        case 1: {
-            if (f_pressed) {
-                zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_F);
-                f_pressed = false;
-                zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
+        press_key(D);
+        data->state = STATE_BASE_D_UP;
+        next_delay = rand_range(p->d_press_min, p->d_press_max);
+        break;
+
+    case STATE_BASE_D_UP:
+        release_key(D);
+        data->state = STATE_BASE_R_DOWN;
+        next_delay = rand_range(p->d_wait_min, p->d_wait_max);
+        break;
+
+    case STATE_BASE_R_DOWN:
+        press_key(RIGHT_ARROW);
+        data->state = STATE_BASE_R_UP;
+        next_delay = rand_range(p->right_press_min, p->right_press_max);
+        break;
+
+    case STATE_BASE_R_UP:
+        release_key(RIGHT_ARROW);
+        data->state = STATE_BASE_D_DOWN;
+        next_delay = rand_range(p->cycle_wait_min, p->cycle_wait_max);
+        break;
+    /* ================= 추가 패턴 ================= */
+    /* 1단계: 오른쪽 화살표 + F 동시 입력 (0.7~1.2초 유지) */
+    case STATE_EXTRA_1_RF_DOWN:
+        press_key(RIGHT_ARROW);
+        press_key(F);
+        data->state = STATE_EXTRA_1_RF_UP;
+        next_delay = rand_range(700, 1200);
+        break;
+
+    case STATE_EXTRA_1_RF_UP:
+        release_key(F);
+        release_key(RIGHT_ARROW);
+        data->state = STATE_EXTRA_2_LEFT_DOWN;
+        next_delay = rand_range(80, 140);
+        break;
+
+    /* 2단계: 왼쪽 화살표 1.5초 유지 */
+    case STATE_EXTRA_2_LEFT_DOWN:
+        press_key(LEFT_ARROW);
+        data->state = STATE_EXTRA_2_LEFT_UP;
+        next_delay = rand_range(1450, 1550);
+        break;
+
+    case STATE_EXTRA_2_LEFT_UP:
+        release_key(LEFT_ARROW);
+        data->state = STATE_EXTRA_3_R_UP_START;
+        next_delay = rand_range(80, 140);
+        break;
+
+    /* 3단계: 오른쪽 화살표(4초) + 위쪽 화살표(0.3초) */
+    case STATE_EXTRA_3_R_UP_START:
+        press_key(RIGHT_ARROW);
+        press_key(UP_ARROW);
+        data->extra_step_end_ms = now + rand_range(3950, 4050);
+        data->state = STATE_EXTRA_3_UP_RELEASE;
+        next_delay = rand_range(280, 320);
+        break;
+
+    case STATE_EXTRA_3_UP_RELEASE:
+        release_key(UP_ARROW);
+        data->state = STATE_EXTRA_3_R_END;
+        next_delay = (data->extra_step_end_ms > now) ? (data->extra_step_end_ms - now) : 10;
+        break;
+
+    case STATE_EXTRA_3_R_END:
+        release_key(RIGHT_ARROW);
+        press_key(RIGHT_ARROW);
+        data->state = STATE_EXTRA_4_R_ONLY_END;
+        next_delay = rand_range(2950, 3050);
+        break;
+
+    /* 4단계: 오른쪽 화살표 단독 3초 유지 종료 */
+    case STATE_EXTRA_4_R_ONLY_END:
+        release_key(RIGHT_ARROW);
+        data->state = STATE_EXTRA_5_R_UP_LOOP_START;
+        next_delay = rand_range(60, 110);
+        break;
+
+    /* 5단계: 오른쪽 화살표(3초) 유지 중 위쪽 화살표 반복 입력 */
+    case STATE_EXTRA_5_R_UP_LOOP_START:
+        press_key(RIGHT_ARROW);
+        data->extra_step_end_ms = now + rand_range(2950, 3050);
+        data->up_pressed = false;
+        data->state = STATE_EXTRA_5_UP_PULSE;
+        next_delay = rand_range(50, 100);
+        break;
+
+    case STATE_EXTRA_5_UP_PULSE:
+        if ((int32_t)(now - data->extra_step_end_ms) >= 0) {
+            if (data->up_pressed) {
+                release_key(UP_ARROW);
+                data->up_pressed = false;
             }
-            extra_step = 2;
-            k_work_schedule(&extra_work, K_MSEC(step_hold_rem_ms));
+            data->state = STATE_EXTRA_5_R_UP_LOOP_END;
+            next_delay = 10;
             break;
         }
-        case 2: {
-            if (right_pressed) {
-                zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-                right_pressed = false;
-            }
-            zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_LEFTARROW);
-            left_pressed = true;
-            zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-            extra_step = 3;
-            k_work_schedule(&extra_work, K_MSEC(rand_range(1300, 1700)));
-            break;
+
+        if (!data->up_pressed) {
+            press_key(UP_ARROW);
+            data->up_pressed = true;
+            next_delay = rand_range(60, 100);
+        } else {
+            release_key(UP_ARROW);
+            data->up_pressed = false;
+            next_delay = rand_range(120, 200);
         }
-        case 3: {
-            if (left_pressed) {
-                zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_LEFTARROW);
-                left_pressed = false;
-            }
-            uint32_t total_r = rand_range(600, 800);
-            uint32_t f_dur = rand_range(500, 700);
-            if (f_dur > total_r) f_dur = total_r;
-            step_hold_rem_ms = total_r - f_dur;
-            zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-            right_pressed = true;
-            zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_F);
-            f_pressed = true;
-            zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-            extra_step = 4;
-            k_work_schedule(&extra_work, K_MSEC(f_dur));
-            break;
+        break;
+
+    case STATE_EXTRA_5_R_UP_LOOP_END:
+        release_key(RIGHT_ARROW);
+
+        /* 프리셋 로테이션 (3~5회마다 변경) */
+        data->extra_run_count++;
+        if (data->extra_run_count >= data->extra_target_count) {
+            data->current_preset = (data->current_preset + 1) % NUM_PRESETS;
+            data->extra_run_count = 0;
+            data->extra_target_count = rand_range(3, 5);
         }
-        case 4: {
-            if (f_pressed) {
-                zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_F);
-                f_pressed = false;
-                zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-            }
-            extra_step = 5;
-            k_work_schedule(&extra_work, K_MSEC(step_hold_rem_ms));
-            break;
-        }
-        case 5: {
-            if (!right_pressed) {
-                zmk_hid_keyboard_press(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-                right_pressed = true;
-                zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-            }
-            k_work_schedule(&up_work, K_NO_WAIT);
-            extra_step = 6;
-            k_work_schedule(&extra_work, K_MSEC(rand_range(3000, 5000)));
-            break;
-        }
-        case 6: {
-            k_work_cancel_delayable(&up_work);
-            if (up_pressed) {
-                zmk_hid_keyboard_release(HID_USAGE_KEY_KEYBOARD_UPARROW);
-                up_pressed = false;
-                zmk_endpoints_send_report(KEYBOARD_USAGE_PAGE);
-            }
-            extra_step = 7;
-            k_work_schedule(&extra_work, K_MSEC(rand_range(2000, 4000)));
-            break;
-        }
-        case 7: {
-            k_work_schedule(&up_work, K_NO_WAIT);
-            extra_step = 8;
-            k_work_schedule(&extra_work, K_MSEC(rand_range(2000, 4000)));
-            break;
-        }
-        case 8: {
-            k_work_cancel_delayable(&up_work);
-            release_all_macro_keys();
-            extra_active = false;
-            extra_step = 0;
-            extra_exec_count++;
-            if (extra_exec_count >= extra_switch_target) {
-                pick_next_preset(false);
-                extra_exec_count = 0;
-                extra_switch_target = (int)rand_range(3, 5);
-            }
-            k_work_schedule(&extra_work, K_MSEC(rand_range(102500, 107500)));
-            const struct macro_preset *p = &presets[current_preset];
-            k_work_schedule(&d_work, K_NO_WAIT);
-            k_work_schedule(&right_work, K_MSEC(rand_range(p->r_rel_min, p->r_rel_max)));
-            break;
-        }
+
+        schedule_next_extra(data);
+        data->state = STATE_BASE_D_DOWN;
+        next_delay = rand_range(150, 250);
+        break;
+
+    default:
+        data->state = STATE_BASE_D_DOWN;
+        next_delay = 50;
+        break;
     }
+
+    k_work_reschedule(&data->work, K_MSEC(next_delay));
 }
 
 static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
                                      struct zmk_behavior_binding_event event) {
-    is_running = !is_running;
-    if (is_running) {
-        srand((unsigned int)k_uptime_get_32());
-        extra_active = false;
-        extra_step = 0;
-        d_pressed = false;
-        right_pressed = false;
-        left_pressed = false;
-        f_pressed = false;
-        up_pressed = false;
-        pick_next_preset(true);
-        extra_exec_count = 0;
-        extra_switch_target = (int)rand_range(3, 5);
-        const struct macro_preset *p = &presets[current_preset];
-        k_work_schedule(&d_work, K_NO_WAIT);
-        k_work_schedule(&right_work, K_MSEC(rand_range(p->r_rel_min, p->r_rel_max)));
-        k_work_schedule(&extra_work, K_MSEC(rand_range(102500, 107500)));
+    const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
+    struct behavior_random_macro_data *data = dev->data;
+
+    data->active = !data->active;
+
+    if (data->active) {
+        data->current_preset = sys_rand32_get() % NUM_PRESETS;
+        data->extra_run_count = 0;
+        data->extra_target_count = rand_range(3, 5);
+        schedule_next_extra(data);
+        data->state = STATE_BASE_D_DOWN;
+        k_work_reschedule(&data->work, K_MSEC(50));
     } else {
-        k_work_cancel_delayable(&d_work);
-        k_work_cancel_delayable(&right_work);
-        k_work_cancel_delayable(&extra_work);
-        k_work_cancel_delayable(&up_work);
-        extra_active = false;
-        extra_step = 0;
+        k_work_cancel_delayable(&data->work);
         release_all_macro_keys();
     }
+
     return ZMK_BEHAVIOR_OPAQUE;
 }
 
@@ -273,10 +282,10 @@ static int on_keymap_binding_released(struct zmk_behavior_binding *binding,
 }
 
 static int behavior_random_macro_init(const struct device *dev) {
-    k_work_init_delayable(&d_work, d_work_handler);
-    k_work_init_delayable(&right_work, right_work_handler);
-    k_work_init_delayable(&extra_work, extra_work_handler);
-    k_work_init_delayable(&up_work, up_work_handler);
+    struct behavior_random_macro_data *data = dev->data;
+    data->active = false;
+    data->state = STATE_IDLE;
+    k_work_init_delayable(&data->work, macro_work_handler);
     return 0;
 }
 
@@ -285,6 +294,11 @@ static const struct behavior_driver_api behavior_random_macro_driver_api = {
     .binding_released = on_keymap_binding_released,
 };
 
-#define RANDOM_MACRO_INST(n) BEHAVIOR_DT_INST_DEFINE(n, behavior_random_macro_init, NULL, NULL, NULL, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &behavior_random_macro_driver_api);
+#define RANDOM_MACRO_INST(n)                                                    \
+    static struct behavior_random_macro_data behavior_random_macro_data_##n = {}; \
+    BEHAVIOR_DT_INST_DEFINE(n, behavior_random_macro_init, NULL,                \
+                            &behavior_random_macro_data_##n, NULL, POST_KERNEL, \
+                            CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,                \
+                            &behavior_random_macro_driver_api);
 
 DT_INST_FOREACH_STATUS_OKAY(RANDOM_MACRO_INST)
