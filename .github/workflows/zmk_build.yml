@@ -21,10 +21,8 @@ jobs:
             echo "This is pull request"
             echo "ZMK_REPOSITORY=${{ github.repository }}" >> $GITHUB_ENV
             echo "ZMK_REF=${{ github.event.pull_request.head.sha }}" >> $GITHUB_ENV
-          fi
-
-          if [ "${{ github.event_name }}" = "push" ];then
-            echo "This is push"
+          else
+            echo "This is push or manual run"
             echo "ZMK_REPOSITORY=${{ github.repository }}" >> $GITHUB_ENV
             echo "ZMK_REF=${{ github.ref }}" >> $GITHUB_ENV
           fi
@@ -64,10 +62,15 @@ jobs:
           cd zmk
           TDFU_DIR=$(dirname $(find . -name "tdfu_prv.h" | head -n 1))
           cd app
-          west build -p -b rtl8762gn_evb -- -DSHIELD=keychron_v1_ultra_ansi -DCMAKE_C_FLAGS="-I$(realpath ../$TDFU_DIR)"
+          west build -p -b keychron -- -DSHIELD=keychron_v1_ultra_ansi -DCMAKE_C_FLAGS="-I$(realpath ../$TDFU_DIR)"
+          echo "=== Generated Firmware Files ==="
+          find build -maxdepth 4 -type f \( -name "*.bin" -o -name "*.img" -o -name "*.hex" -o -name "*cfu*" \)
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
           name: keychron-v1-ultra-8k-firmware
-          path: zmk/app/build/zephyr/*.bin
+          path: |
+            zmk/app/build/zephyr/*.bin
+            zmk/app/build/zephyr/*.img
+            zmk/app/build/zephyr/**/*.bin
