@@ -27,17 +27,9 @@ jobs:
             echo "ZMK_REF=${{ github.ref }}" >> $GITHUB_ENV
           fi
 
-      - name: print_env
-        run: |
-          echo "sdk-version -> ${ZSDK_VERSION}"
-          echo "zephyr-manifest-repository -> ${ZMK_REPOSITORY}"
-          echo "zephyr-manifest-ref: ${ZMK_REF}"
-
       - name: setup sdk
         shell: bash
         run: |
-          echo "zephyr sdk -> zephyr-sdk-${ZSDK_VERSION}"
-          ls /opt/toolchains/zephyr-sdk-${ZSDK_VERSION}
           /opt/toolchains/zephyr-sdk-${ZSDK_VERSION}/setup.sh -c
 
       - name: checkout manifest
@@ -60,17 +52,16 @@ jobs:
         shell: bash
         run: |
           cd zmk
+          echo "=== Searching Realtek CFU / Image Tools ==="
+          find . -iname "*cfu*" -o -iname "*prepend*" -o -iname "*mp_pack*" -o -iname "*image_header*"
           TDFU_DIR=$(dirname $(find . -name "tdfu_prv.h" | head -n 1))
           cd app
           west build -p -b keychron -- -DSHIELD=keychron_v1_ultra_ansi -DCMAKE_C_FLAGS="-I$(realpath ../$TDFU_DIR)"
-          echo "=== Generated Firmware Files ==="
-          find build -maxdepth 4 -type f \( -name "*.bin" -o -name "*.img" -o -name "*.hex" -o -name "*cfu*" \)
+          echo "=== All Build Output Files ==="
+          find build -type f \( -name "*.bin" -o -name "*.img" -o -name "*.hex" \)
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
           name: keychron-v1-ultra-8k-firmware
-          path: |
-            zmk/app/build/zephyr/*.bin
-            zmk/app/build/zephyr/*.img
-            zmk/app/build/zephyr/**/*.bin
+          path: zmk/app/build/zephyr/*.bin
