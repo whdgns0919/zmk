@@ -3,7 +3,6 @@
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/random/random.h>
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
 #include <zmk/hid.h>
@@ -66,11 +65,26 @@ struct behavior_random_macro_data {
     bool up_pressed;
 };
 
+/* 자체 내장 난수 생성기 (별도 CONFIG 없이 동작) */
+static uint32_t custom_rand32(void) {
+    static uint32_t seed = 0;
+    if (seed == 0) {
+        seed = k_uptime_get_32() ^ 0x9E3779B9u;
+        if (seed == 0) {
+            seed = 0x12345678u;
+        }
+    }
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed + k_cycle_get_32();
+}
+
 static uint32_t rand_range(uint32_t min_val, uint32_t max_val) {
     if (max_val <= min_val) {
         return min_val;
     }
-    return min_val + (sys_rand32_get() % (max_val - min_val + 1));
+    return min_val + (custom_rand32() % (max_val - min_val + 1));
 }
 
 /* HID 키 입력/해제 헬퍼 (Keychron ZMK 표준) */
@@ -265,7 +279,7 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
     data->active = !data->active;
 
     if (data->active) {
-        data->current_preset = sys_rand32_get() % NUM_PRESETS;
+        data->current_preset = custom_rand32() % NUM_PRESETS;
         data->extra_run_count = 0;
         data->extra_target_count = rand_range(3, 5);
         schedule_next_extra(data);
