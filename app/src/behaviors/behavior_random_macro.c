@@ -44,8 +44,8 @@ enum macro_state {
     STATE_EXTRA_1_RF_UP,
     STATE_EXTRA_2_LEFT_DOWN,
     STATE_EXTRA_2_LEFT_UP,
-    STATE_EXTRA_3_R_UP_START,
-    STATE_EXTRA_3_UP_RELEASE,
+    STATE_EXTRA_3_R_UP_LOOP_START,
+    STATE_EXTRA_3_UP_PULSE,
     STATE_EXTRA_3_R_END,
     STATE_EXTRA_4_R_ONLY_END,
     STATE_EXTRA_5_R_UP_LOOP_START,
@@ -182,29 +182,46 @@ static void macro_work_handler(struct k_work *work) {
 
     case STATE_EXTRA_2_LEFT_UP:
         release_key(HID_USAGE_KEY_KEYBOARD_LEFTARROW);
-        data->state = STATE_EXTRA_3_R_UP_START;
+        data->state = STATE_EXTRA_3_R_UP_LOOP_START;
         next_delay = rand_range(80, 140);
         break;
 
-    /* 3단계: 오른쪽 화살표(4초) + 위쪽 화살표(0.3초) */
-    case STATE_EXTRA_3_R_UP_START:
+    /* 3단계: 오른쪽 화살표(4초) 유지 중 위쪽 화살표 반복 연타 (0.1~0.2초 누름 / 0.2~0.3초 뗌) */
+    case STATE_EXTRA_3_R_UP_LOOP_START:
         press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
-        press_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
         data->extra_step_end_ms = now + rand_range(3950, 4050);
-        data->state = STATE_EXTRA_3_UP_RELEASE;
-        next_delay = rand_range(280, 320);
+        data->up_pressed = false;
+        data->state = STATE_EXTRA_3_UP_PULSE;
+        next_delay = rand_range(50, 100);
         break;
 
-    case STATE_EXTRA_3_UP_RELEASE:
-        release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
-        data->state = STATE_EXTRA_3_R_END;
-        next_delay = (data->extra_step_end_ms > now) ? (data->extra_step_end_ms - now) : 10;
+    case STATE_EXTRA_3_UP_PULSE:
+        if ((int32_t)(now - data->extra_step_end_ms) >= 0) {
+            if (data->up_pressed) {
+                release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+                data->up_pressed = false;
+            }
+            data->state = STATE_EXTRA_3_R_END;
+            next_delay = 10;
+            break;
+        }
+
+        if (!data->up_pressed) {
+            press_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+            data->up_pressed = true;
+            next_delay = rand_range(100, 200);
+        } else {
+            release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
+            data->up_pressed = false;
+            next_delay = rand_range(200, 300);
+        }
         break;
 
     case STATE_EXTRA_3_R_END:
         release_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
         press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
         data->state = STATE_EXTRA_4_R_ONLY_END;
+        /* 4단계: 오른쪽 화살표 단독 3초 유지 */
         next_delay = rand_range(2950, 3050);
         break;
 
@@ -215,7 +232,7 @@ static void macro_work_handler(struct k_work *work) {
         next_delay = rand_range(60, 110);
         break;
 
-    /* 5단계: 오른쪽 화살표(3초) 유지 중 위쪽 화살표 반복 입력 */
+    /* 5단계: 오른쪽 화살표(3초) 유지 중 위쪽 화살표 반복 연타 (0.1~0.2초 누름 / 0.2~0.3초 뗌) */
     case STATE_EXTRA_5_R_UP_LOOP_START:
         press_key(HID_USAGE_KEY_KEYBOARD_RIGHTARROW);
         data->extra_step_end_ms = now + rand_range(2950, 3050);
@@ -238,11 +255,11 @@ static void macro_work_handler(struct k_work *work) {
         if (!data->up_pressed) {
             press_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
             data->up_pressed = true;
-            next_delay = rand_range(60, 100);
+            next_delay = rand_range(100, 200);
         } else {
             release_key(HID_USAGE_KEY_KEYBOARD_UPARROW);
             data->up_pressed = false;
-            next_delay = rand_range(120, 200);
+            next_delay = rand_range(200, 300);
         }
         break;
 
