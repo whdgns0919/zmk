@@ -39,17 +39,11 @@ enum macro_state {
     STATE_BASE_D_UP,
     STATE_BASE_R_DOWN,
     STATE_BASE_R_UP,
-    STATE_EXTRA_1_RF_DOWN,
-    STATE_EXTRA_1_RF_UP,
-    STATE_EXTRA_2_LEFT_DOWN,
-    STATE_EXTRA_2_LEFT_UP,
-    STATE_EXTRA_3_R_UP_LOOP_START,
-    STATE_EXTRA_3_UP_PULSE,
-    STATE_EXTRA_3_R_END,
-    STATE_EXTRA_4_R_ONLY_END,
-    STATE_EXTRA_5_R_UP_LOOP_START,
-    STATE_EXTRA_5_UP_PULSE,
-    STATE_EXTRA_5_R_UP_LOOP_END,
+    STATE_EXTRA_LEFT_START,
+    STATE_EXTRA_UP_PULSE_1,
+    STATE_EXTRA_UP_GAP,
+    STATE_EXTRA_UP_PULSE_2,
+    STATE_EXTRA_LEFT_HOLD_END,
 };
 
 struct behavior_random_macro_data {
@@ -60,7 +54,8 @@ struct behavior_random_macro_data {
     uint32_t next_extra_time_ms;
     uint8_t extra_run_count;
     uint8_t extra_target_count;
-    uint32_t extra_step_end_ms;
+    uint32_t left_end_ms;
+    uint32_t up_burst_end_ms;
     bool up_pressed;
 };
 
@@ -99,7 +94,6 @@ static void release_key(uint32_t keycode) {
 static void release_all_macro_keys(void) {
     int64_t ts = k_uptime_get();
     raise_zmk_keycode_state_changed_from_encoded(D, false, ts);
-    raise_zmk_keycode_state_changed_from_encoded(F, false, ts);
     raise_zmk_keycode_state_changed_from_encoded(RIGHT, false, ts);
     raise_zmk_keycode_state_changed_from_encoded(LEFT, false, ts);
     raise_zmk_keycode_state_changed_from_encoded(UP, false, ts);
@@ -108,6 +102,7 @@ static void release_all_macro_keys(void) {
 static void schedule_next_extra(struct behavior_random_macro_data *data) {
     data->next_extra_time_ms = k_uptime_get_32() + rand_range(102500, 107500);
 }
+
 static void macro_work_handler(struct k_work *work) {
     struct k_work_delayable *dwork = k_work_delayable_from_work(work);
     struct behavior_random_macro_data *data =
@@ -126,8 +121,9 @@ static void macro_work_handler(struct k_work *work) {
     /* ================= 기본 루프 ================= */
     case STATE_BASE_D_DOWN:
         if ((int32_t)(now - data->next_extra_time_ms) >= 0) {
-            data->state = STATE_EXTRA_1_RF_DOWN;
-            next_delay = rand_range(600, 900);
+            /* 사전 대기: 1.5 ~ 2.0초 */
+            data->state = STATE_EXTRA_LEFT_START;
+            next_delay = rand_range(1500, 2000);
             break;
         }
         press_key(D);
@@ -154,113 +150,101 @@ static void macro_work_handler(struct k_work *work) {
         break;
 
     /* ================= 추가 패턴 ================= */
-    /* 1단계: 오른쪽 화살표 + F 동시 입력 (0.7~1.2초 유지) */
-    case STATE_EXTRA_1_RF_DOWN:
-        press_key(RIGHT);
-        press_key(F);
-        data->state = STATE_EXTRA_1_RF_UP;
-        next_delay = rand_range(700, 1200);
-        break;
+    /* 1단계: <- (LEFT) 16~18초 유지 시작 + 0.2~0.5초 후 1차 UP 연타 예약 */
+    case STATE_EXTRA_LEFT_START: {
+        uint32_t left_duration = rand_range(16000, 18000);
+        uint32_t first_up_delay = rand_range(200, 500);
 
-    case STATE_EXTRA_1_RF_UP:
-        release_key(F);
-        release_key(RIGHT);
-        data->state = STATE_EXTRA_2_LEFT_DOWN;
-        next_delay = rand_range(80, 140);
-        break;
-
-    /* 2단계: 왼쪽 화살표 1.5초 유지 */
-    case STATE_EXTRA_2_LEFT_DOWN:
         press_key(LEFT);
-        data->state = STATE_EXTRA_2_LEFT_UP;
-        next_delay = rand_range(1450, 1550);
+        data->left_end_ms = now + left_duration;
+        data->up_burst_end_ms = now + first_up_delay + rand_range(2300, 2700);
+        data->up_pressed = false;
+        data->state = STATE_EXTRA_UP_PULSE_1;
+        next_delay = first_up_delay;
+        break;
+    }
+
+    /* 2단계: 1차 UP 연타 (2.3~2.7초 동안 100~200ms 누름 / 200~300ms 뗌) */
+    case STATE_EXTRA_UP_PULSE_1:
+        if ((int32_t)(now - data->left_end_ms) >= 0) {
+            if (data->up_pressed) {
+                release_key(UP);
+                data->up_pressed = false;
+            }
+            data->state = STATE_EXTRA_LEFT_HOLD_END;
+            next_delay = 1;
+            break;
+        }
+
+        if ((int32_t)(now - data->up_burst_end_ms) >= 0) {
+            if (data->up_pressed) {
+                release_key(UP);
+                data->up_pressed = false;
+            }
+            /* 연타 종료 후 1.5 ~ 2.5초 대기 */
+            data->state = STATE_EXTRA_UP_GAP;
+            next_delay = rand_range(1500, 2500);
+            break;
+        }
+
+        if (!data->up_pressed) {
+            press_key(UP);
+            data->up_pressed = true;
+            next_delay = rand_range(100, 200);
+        } else {
+            release_key(UP);
+            data->up_pressed = false;
+            next_delay = rand_range(200, 300);
+        }
+        break;
+    /* 3단계: 1.5~2.5초 대기 후 2차 UP 연타 (2.8~4.2초) 준비 */
+    case STATE_EXTRA_UP_GAP:
+        if ((int32_t)(now - data->left_end_ms) >= 0) {
+            data->state = STATE_EXTRA_LEFT_HOLD_END;
+            next_delay = 1;
+            break;
+        }
+        data->up_burst_end_ms = now + rand_range(2800, 4200);
+        data->up_pressed = false;
+        data->state = STATE_EXTRA_UP_PULSE_2;
+        next_delay = 1;
         break;
 
-    case STATE_EXTRA_2_LEFT_UP:
+    /* 4단계: 2차 UP 연타 (2.8~4.2초 동안 100~200ms 누름 / 200~300ms 뗌) */
+    case STATE_EXTRA_UP_PULSE_2:
+        if ((int32_t)(now - data->left_end_ms) >= 0 ||
+            (int32_t)(now - data->up_burst_end_ms) >= 0) {
+            if (data->up_pressed) {
+                release_key(UP);
+                data->up_pressed = false;
+            }
+            data->state = STATE_EXTRA_LEFT_HOLD_END;
+            if ((int32_t)(data->left_end_ms - now) > 0) {
+                next_delay = data->left_end_ms - now;
+            } else {
+                next_delay = 1;
+            }
+            break;
+        }
+
+        if (!data->up_pressed) {
+            press_key(UP);
+            data->up_pressed = true;
+            next_delay = rand_range(100, 200);
+        } else {
+            release_key(UP);
+            data->up_pressed = false;
+            next_delay = rand_range(200, 300);
+        }
+        break;
+
+    /* 5단계: <- (LEFT) 해제 및 타이머 재설정 / 프리셋 로테이션 */
+    case STATE_EXTRA_LEFT_HOLD_END:
+        if (data->up_pressed) {
+            release_key(UP);
+            data->up_pressed = false;
+        }
         release_key(LEFT);
-        data->state = STATE_EXTRA_3_R_UP_LOOP_START;
-        next_delay = rand_range(80, 140);
-        break;
-
-    /* 3단계: 오른쪽 화살표(4초) 유지 중 위쪽 화살표 반복 연타 */
-    case STATE_EXTRA_3_R_UP_LOOP_START:
-        press_key(RIGHT);
-        data->extra_step_end_ms = now + rand_range(3950, 4050);
-        data->up_pressed = false;
-        data->state = STATE_EXTRA_3_UP_PULSE;
-        next_delay = rand_range(50, 100);
-        break;
-
-    case STATE_EXTRA_3_UP_PULSE:
-        if ((int32_t)(now - data->extra_step_end_ms) >= 0) {
-            if (data->up_pressed) {
-                release_key(UP);
-                data->up_pressed = false;
-            }
-            data->state = STATE_EXTRA_3_R_END;
-            next_delay = 10;
-            break;
-        }
-
-        if (!data->up_pressed) {
-            press_key(UP);
-            data->up_pressed = true;
-            next_delay = rand_range(100, 200);
-        } else {
-            release_key(UP);
-            data->up_pressed = false;
-            next_delay = rand_range(200, 300);
-        }
-        break;
-
-    case STATE_EXTRA_3_R_END:
-        release_key(RIGHT);
-        press_key(RIGHT);
-        data->state = STATE_EXTRA_4_R_ONLY_END;
-        /* 4단계: 오른쪽 화살표 단독 3초 유지 */
-        next_delay = rand_range(2950, 3050);
-        break;
-
-    /* 4단계: 오른쪽 화살표 단독 3초 유지 종료 */
-    case STATE_EXTRA_4_R_ONLY_END:
-        release_key(RIGHT);
-        data->state = STATE_EXTRA_5_R_UP_LOOP_START;
-        next_delay = rand_range(60, 110);
-        break;
-
-    /* 5단계: 오른쪽 화살표(3초) 유지 중 위쪽 화살표 반복 연타 */
-    case STATE_EXTRA_5_R_UP_LOOP_START:
-        press_key(RIGHT);
-        data->extra_step_end_ms = now + rand_range(2950, 3050);
-        data->up_pressed = false;
-        data->state = STATE_EXTRA_5_UP_PULSE;
-        next_delay = rand_range(50, 100);
-        break;
-
-    case STATE_EXTRA_5_UP_PULSE:
-        if ((int32_t)(now - data->extra_step_end_ms) >= 0) {
-            if (data->up_pressed) {
-                release_key(UP);
-                data->up_pressed = false;
-            }
-            data->state = STATE_EXTRA_5_R_UP_LOOP_END;
-            next_delay = 10;
-            break;
-        }
-
-        if (!data->up_pressed) {
-            press_key(UP);
-            data->up_pressed = true;
-            next_delay = rand_range(100, 200);
-        } else {
-            release_key(UP);
-            data->up_pressed = false;
-            next_delay = rand_range(200, 300);
-        }
-        break;
-
-    case STATE_EXTRA_5_R_UP_LOOP_END:
-        release_key(RIGHT);
 
         /* 프리셋 로테이션 (3~5회마다 변경) */
         data->extra_run_count++;
@@ -270,6 +254,7 @@ static void macro_work_handler(struct k_work *work) {
             data->extra_target_count = rand_range(3, 5);
         }
 
+        /* <- 키를 뗀 시점부터 다음 추가 패턴 타이머(102.5~107.5초) 재설정 */
         schedule_next_extra(data);
         data->state = STATE_BASE_D_DOWN;
         next_delay = rand_range(150, 250);
@@ -295,11 +280,13 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
         data->current_preset = custom_rand32() % NUM_PRESETS;
         data->extra_run_count = 0;
         data->extra_target_count = rand_range(3, 5);
+        data->up_pressed = false;
         schedule_next_extra(data);
         data->state = STATE_BASE_D_DOWN;
         k_work_reschedule(&data->work, K_MSEC(50));
     } else {
         k_work_cancel_delayable(&data->work);
+        data->up_pressed = false;
         release_all_macro_keys();
     }
 
@@ -315,6 +302,7 @@ static int behavior_random_macro_init(const struct device *dev) {
     struct behavior_random_macro_data *data = dev->data;
     data->active = false;
     data->state = STATE_IDLE;
+    data->up_pressed = false;
     k_work_init_delayable(&data->work, macro_work_handler);
     return 0;
 }
