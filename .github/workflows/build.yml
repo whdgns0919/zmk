@@ -12,21 +12,29 @@ on:
   schedule:
     - cron: "22 4 * * *"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' }}
+  cancel-in-progress: true
+
+permissions: {}
+
 jobs:
   build:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     container:
-      image: docker.io/zmkfirmware/zmk-build-arm:3.5
+      image: docker.io/zmkfirmware/zmk-build-arm:4.1
     needs: compile-matrix
     strategy:
       matrix:
         include: ${{ fromJSON(needs.compile-matrix.outputs.include-list) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Cache west modules
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         env:
           cache-name: cache-zephyr-modules
         with:
@@ -45,34 +53,29 @@ jobs:
       - name: Initialize workspace (west init)
         run: west init -l app
       - name: Update modules (west update)
-        run: west update
+        run: west update --fetch-opt=--filter=tree:0
       - name: Export Zephyr CMake package (west zephyr-export)
         run: west zephyr-export
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "14.x"
       - name: Install @actions/artifact
-        run: npm install @actions/artifact
+        run: npm install @actions/artifact@5.0.3
       - name: Build
         uses: actions/github-script@v7
         id: boards-list
         with:
           script: |
             const fs = require('fs');
-
             const execSync = require('child_process').execSync;
-
             const buildShieldArgs = JSON.parse(`${{ matrix.shieldArgs }}`);
-
             let error = false;
 
             for (const shieldArgs of buildShieldArgs) {
               try {
                 console.log(`::group::${{ matrix.board}} ${shieldArgs.shield} Build`)
-
-                const output = execSync(`west build -s app -p -b ${{ matrix.board }} -- ${shieldArgs.shield ? '-DSHIELD="' + shieldArgs.shield + '"' : ''} ${shieldArgs['cmake-args'] || ''}`);
-
+                const output = execSync(`west build -s app -p -b ${{ matrix.board }} ${shieldArgs.snippet ? '-S ' + shieldArgs.snippet : ''} -- ${shieldArgs.shield ? '-DSHIELD="' + shieldArgs.shield + '"' : ''} ${shieldArgs['cmake-args'] || ''}`);
                 console.log(output.toString());
               } catch (e) {
                 console.error(`::error::Failed to build ${{ matrix.board }} ${shieldArgs.shield} ${shieldArgs['cmake-args']}`);
@@ -94,20 +97,15 @@ jobs:
           script: |
             const fs = require('fs');
             const {default: artifact} = require('@actions/artifact');
-
             const buildShieldArgs = JSON.parse(`${{ matrix.shieldArgs }}`);
-
             let error = false;
 
             for (const shieldArgs of buildShieldArgs) {
               try {
                 console.log(`::group::${{ matrix.board}} ${shieldArgs.shield} Upload`)
-
-                const fileExtensions = ["hex", "uf2"];
-
-                const files = fileExtensions
-                  .map(extension => "build/zephyr/zmk." + extension)
-                  .filter(path => fs.existsSync(path));
+                const files = fs.readdirSync("build/zephyr")
+                  .filter(f => f.endsWith(".bin") || f.endsWith(".hex") || f.endsWith(".uf2"))
+                  .map(f => "build/zephyr/" + f);
 
                 const rootDirectory = 'build/zephyr';
                 const options = {
@@ -115,7 +113,7 @@ jobs:
                 }
 
                 const cmakeName = shieldArgs['cmake-args'] ? '-' + (shieldArgs.nickname || shieldArgs['cmake-args'].split(' ').join('')) : '';
-                const artifactName = `${{ matrix.board }}${shieldArgs.shield ? '-' + shieldArgs.shield : ''}${cmakeName}-zmk`;
+                const artifactName = `${{ matrix.board }}${shieldArgs.shield ? '-' + shieldArgs.shield : ''}${cmakeName}-zmk`.replaceAll('/', '_');
 
                 await artifact.uploadArtifact(artifactName, files, rootDirectory, options);
               } catch (e) {
@@ -131,7 +129,7 @@ jobs:
               throw new Error('Failed to build one or more configurations');
             }
   compile-matrix:
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     needs: [core-coverage, board-changes, nightly]
     outputs:
@@ -152,7 +150,6 @@ jobs:
               ...JSON.parse(nightly)
             ];
             const combinedUnique = [...new Map(combined.map(el => [JSON.stringify(el), el])).values()];
-
             const perBoard = {};
 
             for (const configuration of combinedUnique) {
@@ -162,6 +159,7 @@ jobs:
               perBoard[configuration.board].push({
                 shield: configuration.shield,
                 'cmake-args': configuration['cmake-args'],
+                snippet: configuration.snippet,
                 nickname: configuration.nickname
               })
             }
@@ -178,9 +176,11 @@ jobs:
       core-include: ${{ steps.core-list.outputs.result }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "14.x"
       - name: Install js-yaml
@@ -191,7 +191,6 @@ jobs:
           script: |
             const fs = require('fs');
             const yaml = require('js-yaml');
-
             const coreCoverage = yaml.load(fs.readFileSync('app/core-coverage.yml', 'utf8'));
 
             let include = coreCoverage.board.flatMap(board =>
@@ -207,9 +206,9 @@ jobs:
       boards-include: ${{ steps.boards-list.outputs.result }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "14.x"
       - name: Install js-yaml
@@ -220,7 +219,6 @@ jobs:
           script: |
             const fs = require('fs');
             const yaml = require('js-yaml');
-
             const changedFiles = JSON.parse(`${{ needs.get-changed-files.outputs.changed-files }}`);
             const metadata = JSON.parse(`${{ needs.get-grouped-hardware.outputs.organized-metadata }}`);
             const boardChanges = new Set(changedFiles.filter(f => f.startsWith('app/boards')).map(f => f.split('/').slice(0, 4).join('/')));
@@ -228,22 +226,13 @@ jobs:
             return (await Promise.all([...boardChanges].flatMap(async bc => {
               const globber = await glob.create(bc + "/*.zmk.yml");
               const files = await globber.glob();
-
-              const aggregated = files.flatMap((f) =>
-                yaml.loadAll(fs.readFileSync(f, "utf8"))
-              );
+              const aggregated = files.flatMap((f) => yaml.loadAll(fs.readFileSync(f, "utf8")));
 
               const boardAndShield = (b, s) => {
                 if (s.siblings) {
-                  return s.siblings.map(shield => ({
-                    board: b.id,
-                    shield,
-                  }));
+                  return s.siblings.map(shield => ({ board: b.id, shield }));
                 } else {
-                  return {
-                    board: b.id,
-                    shield: s.id
-                  };
+                  return { board: b.id, shield: s.id };
                 }
               }
 
@@ -252,13 +241,9 @@ jobs:
                   case "board":
                     if (hm.features && hm.features.includes("keys")) {
                       if (hm.siblings) {
-                        return hm.siblings.map(board => ({
-                          board,
-                        }));
+                        return hm.siblings.map(board => ({ board }));
                       } else {
-                        return {
-                          board: hm.id
-                        };
+                        return { board: hm.id };
                       }
                     } else if (hm.exposes) {
                       return hm.exposes.flatMap(i =>
@@ -266,6 +251,7 @@ jobs:
                       );
                     } else {
                       console.error("Board without keys or interconnect");
+                      return [];
                     }
                     break;
                   case "shield":
@@ -284,7 +270,7 @@ jobs:
               });
             }))).flat();
   nightly:
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ github.event_name == 'schedule' && github.repository_owner == 'zmkfirmware' }}
     runs-on: ubuntu-latest
     needs: get-grouped-hardware
     outputs:
@@ -296,16 +282,11 @@ jobs:
         with:
           script: |
             const metadata = JSON.parse(`${{ needs.get-grouped-hardware.outputs.organized-metadata }}`);
-
             let includeOnboard = metadata.onboard.flatMap(b => {
               if (b.siblings) {
-                return b.siblings.map(board => ({
-                  board,
-                }));
+                return b.siblings.map(board => ({ board }));
               } else {
-                return {
-                  board: b.id,
-                };
+                return { board: b.id };
               }
             });
 
@@ -313,15 +294,9 @@ jobs:
               i.boards.flatMap(b =>
                 i.shields.flatMap(s => {
                   if (s.siblings) {
-                    return s.siblings.map(shield => ({
-                      board: b.id,
-                      shield,
-                    }));
+                    return s.siblings.map(shield => ({ board: b.id, shield }));
                   } else {
-                    return {
-                      board: b.id,
-                      shield: s.id,
-                    };
+                    return { board: b.id, shield: s.id };
                   }
                 })
               )
@@ -334,9 +309,11 @@ jobs:
       organized-metadata: ${{ steps.organize-metadata.outputs.result }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "14.x"
       - name: Install js-yaml
@@ -348,24 +325,17 @@ jobs:
           script: |
             const fs = require('fs');
             const yaml = require('js-yaml');
-
             const globber = await glob.create("app/boards/**/*.zmk.yml");
             const files = await globber.glob();
-
-            const aggregated = files.flatMap((f) =>
-              yaml.loadAll(fs.readFileSync(f, "utf8"))
-            );
-
+            const aggregated = files.flatMap((f) => yaml.loadAll(fs.readFileSync(f, "utf8")));
             return JSON.stringify(aggregated).replace(/\\/g,"\\\\").replace(/`/g,"\\`");
           result-encoding: string
-
       - name: Organize Metadata
         uses: actions/github-script@v7
         id: organize-metadata
         with:
           script: |
             const hardware = JSON.parse(`${{ steps.aggregate-metadata.outputs.result }}`);
-
             const grouped = hardware.reduce((agg, hm) => {
               switch (hm.type) {
                 case "board":
@@ -373,10 +343,7 @@ jobs:
                     agg.onboard.push(hm);
                   } else if (hm.exposes) {
                     hm.exposes.forEach((element) => {
-                      let ic = agg.interconnects[element] || {
-                        boards: [],
-                        shields: [],
-                      };
+                      let ic = agg.interconnects[element] || { boards: [], shields: [] };
                       ic.boards.push(hm);
                       agg.interconnects[element] = ic;
                     });
@@ -400,9 +367,7 @@ jobs:
                   break;
               }
               return agg;
-            },
-            { onboard: [], interconnects: {} });
-
+            }, { onboard: [], interconnects: {} });
             return JSON.stringify(grouped).replace(/\\/g,"\\\\").replace(/`/g,"\\`");
           result-encoding: string
   get-changed-files:
@@ -414,10 +379,10 @@ jobs:
       core-changes: ${{ steps.core-changes.outputs.result }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-      - uses: tj-actions/changed-files@v42
+          persist-credentials: false
+      - uses: tj-actions/changed-files@9200e69727eb73eb060652b19946b8a2fdfb654b
         id: changed-files
         with:
           json: true
