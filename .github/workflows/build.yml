@@ -68,19 +68,14 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-
             const execSync = require('child_process').execSync;
-
             const buildShieldArgs = JSON.parse(`${{ matrix.shieldArgs }}`);
-
             let error = false;
 
             for (const shieldArgs of buildShieldArgs) {
               try {
                 console.log(`::group::${{ matrix.board}} ${shieldArgs.shield} Build`)
-
                 const output = execSync(`west build -s app -p -b ${{ matrix.board }} ${shieldArgs.snippet ? '-S ' + shieldArgs.snippet : ''} -- ${shieldArgs.shield ? '-DSHIELD="' + shieldArgs.shield + '"' : ''} ${shieldArgs['cmake-args'] || ''}`);
-
                 console.log(output.toString());
               } catch (e) {
                 console.error(`::error::Failed to build ${{ matrix.board }} ${shieldArgs.shield} ${shieldArgs['cmake-args']}`);
@@ -102,20 +97,15 @@ jobs:
           script: |
             const fs = require('fs');
             const {default: artifact} = require('@actions/artifact');
-
             const buildShieldArgs = JSON.parse(`${{ matrix.shieldArgs }}`);
-
             let error = false;
 
             for (const shieldArgs of buildShieldArgs) {
               try {
                 console.log(`::group::${{ matrix.board}} ${shieldArgs.shield} Upload`)
-
-                const fileExtensions = ["hex", "uf2"];
-
-                const files = fileExtensions
-                  .map(extension => "build/zephyr/zmk." + extension)
-                  .filter(path => fs.existsSync(path));
+                const files = fs.readdirSync("build/zephyr")
+                  .filter(f => f.endsWith(".bin") || f.endsWith(".hex") || f.endsWith(".uf2"))
+                  .map(f => "build/zephyr/" + f);
 
                 const rootDirectory = 'build/zephyr';
                 const options = {
@@ -160,7 +150,6 @@ jobs:
               ...JSON.parse(nightly)
             ];
             const combinedUnique = [...new Map(combined.map(el => [JSON.stringify(el), el])).values()];
-
             const perBoard = {};
 
             for (const configuration of combinedUnique) {
@@ -202,7 +191,6 @@ jobs:
           script: |
             const fs = require('fs');
             const yaml = require('js-yaml');
-
             const coreCoverage = yaml.load(fs.readFileSync('app/core-coverage.yml', 'utf8'));
 
             let include = coreCoverage.board.flatMap(board =>
@@ -231,7 +219,6 @@ jobs:
           script: |
             const fs = require('fs');
             const yaml = require('js-yaml');
-
             const changedFiles = JSON.parse(`${{ needs.get-changed-files.outputs.changed-files }}`);
             const metadata = JSON.parse(`${{ needs.get-grouped-hardware.outputs.organized-metadata }}`);
             const boardChanges = new Set(changedFiles.filter(f => f.startsWith('app/boards')).map(f => f.split('/').slice(0, 4).join('/')));
@@ -239,22 +226,13 @@ jobs:
             return (await Promise.all([...boardChanges].flatMap(async bc => {
               const globber = await glob.create(bc + "/*.zmk.yml");
               const files = await globber.glob();
-
-              const aggregated = files.flatMap((f) =>
-                yaml.loadAll(fs.readFileSync(f, "utf8"))
-              );
+              const aggregated = files.flatMap((f) => yaml.loadAll(fs.readFileSync(f, "utf8")));
 
               const boardAndShield = (b, s) => {
                 if (s.siblings) {
-                  return s.siblings.map(shield => ({
-                    board: b.id,
-                    shield,
-                  }));
+                  return s.siblings.map(shield => ({ board: b.id, shield }));
                 } else {
-                  return {
-                    board: b.id,
-                    shield: s.id
-                  };
+                  return { board: b.id, shield: s.id };
                 }
               }
 
@@ -263,13 +241,9 @@ jobs:
                   case "board":
                     if (hm.features && hm.features.includes("keys")) {
                       if (hm.siblings) {
-                        return hm.siblings.map(board => ({
-                          board,
-                        }));
+                        return hm.siblings.map(board => ({ board }));
                       } else {
-                        return {
-                          board: hm.id
-                        };
+                        return { board: hm.id };
                       }
                     } else if (hm.exposes) {
                       return hm.exposes.flatMap(i =>
@@ -308,16 +282,11 @@ jobs:
         with:
           script: |
             const metadata = JSON.parse(`${{ needs.get-grouped-hardware.outputs.organized-metadata }}`);
-
             let includeOnboard = metadata.onboard.flatMap(b => {
               if (b.siblings) {
-                return b.siblings.map(board => ({
-                  board,
-                }));
+                return b.siblings.map(board => ({ board }));
               } else {
-                return {
-                  board: b.id,
-                };
+                return { board: b.id };
               }
             });
 
@@ -325,15 +294,9 @@ jobs:
               i.boards.flatMap(b =>
                 i.shields.flatMap(s => {
                   if (s.siblings) {
-                    return s.siblings.map(shield => ({
-                      board: b.id,
-                      shield,
-                    }));
+                    return s.siblings.map(shield => ({ board: b.id, shield }));
                   } else {
-                    return {
-                      board: b.id,
-                      shield: s.id,
-                    };
+                    return { board: b.id, shield: s.id };
                   }
                 })
               )
@@ -362,24 +325,17 @@ jobs:
           script: |
             const fs = require('fs');
             const yaml = require('js-yaml');
-
             const globber = await glob.create("app/boards/**/*.zmk.yml");
             const files = await globber.glob();
-
-            const aggregated = files.flatMap((f) =>
-              yaml.loadAll(fs.readFileSync(f, "utf8"))
-            );
-
+            const aggregated = files.flatMap((f) => yaml.loadAll(fs.readFileSync(f, "utf8")));
             return JSON.stringify(aggregated).replace(/\\/g,"\\\\").replace(/`/g,"\\`");
           result-encoding: string
-
       - name: Organize Metadata
         uses: actions/github-script@v7
         id: organize-metadata
         with:
           script: |
             const hardware = JSON.parse(`${{ steps.aggregate-metadata.outputs.result }}`);
-
             const grouped = hardware.reduce((agg, hm) => {
               switch (hm.type) {
                 case "board":
@@ -387,10 +343,7 @@ jobs:
                     agg.onboard.push(hm);
                   } else if (hm.exposes) {
                     hm.exposes.forEach((element) => {
-                      let ic = agg.interconnects[element] || {
-                        boards: [],
-                        shields: [],
-                      };
+                      let ic = agg.interconnects[element] || { boards: [], shields: [] };
                       ic.boards.push(hm);
                       agg.interconnects[element] = ic;
                     });
@@ -414,9 +367,7 @@ jobs:
                   break;
               }
               return agg;
-            },
-            { onboard: [], interconnects: {} });
-
+            }, { onboard: [], interconnects: {} });
             return JSON.stringify(grouped).replace(/\\/g,"\\\\").replace(/`/g,"\\`");
           result-encoding: string
   get-changed-files:
@@ -431,7 +382,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: tj-actions/changed-files@9200e69727eb73eb060652b19946b8a2fdfb654b # pin to v45.0.8 due to https://github.com/tj-actions/changed-files/issues/2463 https://www.stepsecurity.io/blog/harden-runner-detection-tj-actions-changed-files-action-is-compromised
+      - uses: tj-actions/changed-files@9200e69727eb73eb060652b19946b8a2fdfb654b
         id: changed-files
         with:
           json: true
